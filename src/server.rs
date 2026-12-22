@@ -20,6 +20,7 @@ pub fn router(db: Arc<ServerDb>) -> Router {
         .route("/health", get(health))
         .route("/api/register", post(register))
         .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
         .route("/api/vault", get(get_vault).put(put_vault))
         .with_state(AppState { db })
 }
@@ -110,7 +111,7 @@ async fn login(
     }
 }
 
-fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<i64, ApiError> {
+fn bearer_token(headers: &HeaderMap) -> Result<&str, ApiError> {
     let header = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
@@ -119,10 +120,27 @@ fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<i64, ApiError> 
         .strip_prefix("Bearer ")
         .or_else(|| header.strip_prefix("bearer "))
         .ok_or_else(|| ApiError::unauthorized("Authorization header must use Bearer token"))?;
+    Ok(token.trim())
+}
+
+fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<i64, ApiError> {
+    let token = bearer_token(headers)?;
     state
         .db
-        .user_for_token(token.trim())?
+        .user_for_token(token)?
         .ok_or_else(|| ApiError::unauthorized("invalid or expired token"))
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let token = bearer_token(&headers)?;
+    if state.db.user_for_token(token)?.is_none() {
+        return Err(ApiError::unauthorized("invalid or expired token"));
+    }
+    state.db.logout(token)?;
+    Ok(Json(json!({ "status": "ok" })))
 }
 
 async fn get_vault(
@@ -305,6 +323,16 @@ mod tests {
             Some(json!({"username": "alice", "auth_password": "wrong-password"})),
         )
         .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn logout_revokes_token() {
+        let app = app();
+        let token = register_and_login(app.clone()).await;
+        let (status, _) = request(app.clone(), "POST", "/api/logout", Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = request(app, "GET", "/api/vault", Some(&token), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 }

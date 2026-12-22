@@ -57,6 +57,14 @@ enum Command {
         #[arg(long)]
         username: String,
     },
+    /// Invalidate the current bearer token.
+    Logout,
+    /// Re-encrypt the vault with a new master password.
+    Rekey {
+        /// Environment variable holding the new master password.
+        #[arg(long, default_value = "VAULTNEST_NEW_MASTER_PASSWORD")]
+        new_master_password_env: String,
+    },
     /// List entry names in the vault.
     List,
     /// Print an entry's secret.
@@ -107,6 +115,35 @@ async fn main() -> Result<()> {
             let password = read_env(&auth_password_env)?;
             let token = client::login(&server, &username, &password).await?;
             println!("{token}");
+        }
+        Command::Logout => {
+            let token = token
+                .clone()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| anyhow!("provide --token or set VAULTNEST_TOKEN"))?;
+            client::logout(&server, &token).await?;
+            println!("logged out");
+        }
+        Command::Rekey {
+            new_master_password_env,
+        } => {
+            let (token, old_master) = client_credentials(&token, &master_password_env)?;
+            let new_master = read_env(&new_master_password_env)?;
+            if new_master == old_master {
+                return Err(anyhow!(
+                    "new master password must differ from the current one"
+                ));
+            }
+            let old_vault = client::load_vault(&server, &token, &old_master).await?;
+            let new_vault = client::LoadedVault {
+                entries: old_vault.entries,
+                salt: client::new_salt(),
+                version: old_vault.version,
+            };
+            let version = client::save_vault(&server, &token, &new_master, &new_vault).await?;
+            println!(
+                "rekeyed vault (version {version}); update {master_password_env} to the new master password"
+            );
         }
         Command::List => {
             let (token, master) = client_credentials(&token, &master_password_env)?;

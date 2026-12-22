@@ -69,6 +69,23 @@ pub async fn login(server: &str, username: &str, auth_password: &str) -> Result<
         .ok_or_else(|| anyhow!("login response did not contain a token"))
 }
 
+pub fn new_salt() -> String {
+    b64_encode(&random_bytes::<SALT_LEN>())
+}
+
+pub async fn logout(server: &str, token: &str) -> Result<()> {
+    let response = http_client()?
+        .post(endpoint(server, "/api/logout"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .context("failed to reach server")?;
+    if !response.status().is_success() {
+        return Err(error_from_response(response).await);
+    }
+    Ok(())
+}
+
 pub async fn load_vault(server: &str, token: &str, master_password: &str) -> Result<LoadedVault> {
     let response = http_client()?
         .get(endpoint(server, "/api/vault"))
