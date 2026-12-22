@@ -17,6 +17,7 @@ Self-hosted end-to-end encrypted secrets sync in Rust. The server stores only en
 
 - Server authentication uses `username` + `auth_password` (Argon2id hash).
 - Sessions are random bearer tokens; only SHA-256 token hashes are stored server-side.
+- Changing the server auth password revokes every session, including the caller's.
 - The client derives a 32-byte key from `master_password` and a random salt using Argon2id.
 - Vault JSON is encrypted with XChaCha20-Poly1305; the server stores `salt`, `nonce`, `ciphertext` and `version`.
 - `PUT /api/vault` sends `base_version`; stale writes receive `409 Conflict`.
@@ -58,6 +59,8 @@ Use `--secret-env ENV_NAME` to read a secret from an environment variable.
 | `register --username NAME` | Register user (reads `VAULTNEST_AUTH_PASSWORD`) |
 | `login --username NAME` | Login and print bearer token |
 | `logout` | Invalidate the current bearer token |
+| `change-auth-password` | Change the server auth password (current from `VAULTNEST_AUTH_PASSWORD`, new from `VAULTNEST_NEW_AUTH_PASSWORD`) and revoke all sessions |
+| `delete-account` | Delete the account, vault and all sessions (requires bearer token and `VAULTNEST_AUTH_PASSWORD`) |
 | `rekey` | Re-encrypt the vault with `VAULTNEST_NEW_MASTER_PASSWORD` |
 | `list` | List entry names |
 | `get NAME` | Print a secret |
@@ -72,6 +75,8 @@ Use `--secret-env ENV_NAME` to read a secret from an environment variable.
 | POST | `/api/register` | Register user |
 | POST | `/api/login` | Get bearer token |
 | POST | `/api/logout` | Invalidate bearer token |
+| POST | `/api/change-password` | Change auth password (`current_auth_password`, `new_auth_password`); revokes all sessions |
+| DELETE | `/api/account` | Delete account and vault (JSON body `auth_password`) |
 | GET | `/api/vault` | Fetch encrypted vault |
 | PUT | `/api/vault` | Save vault with `base_version` |
 
@@ -81,6 +86,9 @@ Use `--secret-env ENV_NAME` to read a secret from an environment variable.
 - Use TLS/reverse proxy and protect the SQLite file.
 - Losing the master password means losing the vault.
 - `vaultnest rekey` re-encrypts the vault with a new master password and fresh salt.
+- `change-auth-password` verifies the current auth password, stores a new Argon2id salt and hash, and revokes every session for the user (including the caller's). Log in again afterward; the master password and encrypted vault are unchanged.
+- `delete-account` requires a valid bearer token plus the current auth password and permanently deletes the user, all sessions and the encrypted vault.
+- Use `--new-auth-password-env ENV` (or `--auth-password-env ENV`) to read passwords from variables other than the defaults instead of passing them on the command line.
 - Not security-audited; review the crypto code before production use.
 
 ## Limitations
