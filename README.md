@@ -57,6 +57,8 @@ Use `--secret-env ENV_NAME` to read a secret from an environment variable.
 | `serve --listen ADDR --db PATH` | Run HTTP server |
 | `register --username NAME` | Register user (reads `VAULTNEST_AUTH_PASSWORD`) |
 | `login --username NAME` | Login and print bearer token |
+| `logout` | Invalidate the current bearer token |
+| `rekey` | Re-encrypt the vault with `VAULTNEST_NEW_MASTER_PASSWORD` |
 | `list` | List entry names |
 | `get NAME` | Print a secret |
 | `add NAME --secret VALUE` / `--secret-env ENV` | Add or replace entry |
@@ -69,6 +71,7 @@ Use `--secret-env ENV_NAME` to read a secret from an environment variable.
 | GET | `/health` | Health check |
 | POST | `/api/register` | Register user |
 | POST | `/api/login` | Get bearer token |
+| POST | `/api/logout` | Invalidate bearer token |
 | GET | `/api/vault` | Fetch encrypted vault |
 | PUT | `/api/vault` | Save vault with `base_version` |
 
@@ -77,6 +80,7 @@ Use `--secret-env ENV_NAME` to read a secret from an environment variable.
 - Master password is never sent to the server or logged.
 - Use TLS/reverse proxy and protect the SQLite file.
 - Losing the master password means losing the vault.
+- `vaultnest rekey` re-encrypts the vault with a new master password and fresh salt.
 - Not security-audited; review the crypto code before production use.
 
 ## Limitations
