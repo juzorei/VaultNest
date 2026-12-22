@@ -1,0 +1,188 @@
+mod client;
+mod crypto;
+mod db;
+mod server;
+
+use anyhow::{anyhow, Context, Result};
+use clap::{Parser, Subcommand};
+use db::ServerDb;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "vaultnest",
+    version,
+    about = "Self-hosted end-to-end encrypted secrets sync"
+)]
+struct Cli {
+    /// Server URL for client commands.
+    #[arg(long, global = true, default_value = "http://127.0.0.1:8080")]
+    server: String,
+
+    /// Bearer token for client commands (or VAULTNEST_TOKEN).
+    #[arg(long, global = true, env = "VAULTNEST_TOKEN")]
+    token: Option<String>,
+
+    /// Environment variable holding the master password (client-side encryption key).
+    #[arg(long, global = true, default_value = "VAULTNEST_MASTER_PASSWORD")]
+    master_password_env: String,
+
+    /// Environment variable holding the server authentication password.
+    #[arg(long, global = true, default_value = "VAULTNEST_AUTH_PASSWORD")]
+    auth_password_env: String,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run the HTTP server.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        listen: String,
+        #[arg(long, default_value = "data/vaultnest.db")]
+        db: PathBuf,
+    },
+    /// Register a new user.
+    Register {
+        #[arg(long)]
+        username: String,
+    },
+    /// Log in and print a bearer token.
+    Login {
+        #[arg(long)]
+        username: String,
+    },
+    /// List entry names in the vault.
+    List,
+    /// Print an entry's secret.
+    Get { name: String },
+    /// Add or replace an entry.
+    Add {
+        name: String,
+        #[arg(long)]
+        secret: Option<String>,
+        #[arg(long)]
+        secret_env: Option<String>,
+    },
+    /// Remove an entry.
+    Remove { name: String },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let Cli {
+        server,
+        token,
+        master_password_env,
+        auth_password_env,
+        command,
+    } = Cli::parse();
+    init_tracing();
+
+    match command {
+        Command::Serve { listen, db } => {
+            let db = Arc::new(ServerDb::open(&db)?);
+            let listener = tokio::net::TcpListener::bind(&listen)
+                .await
+                .with_context(|| format!("failed to bind {listen}"))?;
+            info!("VaultNest listening on http://{}", listener.local_addr()?);
+            axum::serve(listener, server::router(db))
+                .with_graceful_shutdown(async {
+                    let _ = tokio::signal::ctrl_c().await;
+                })
+                .await
+                .context("HTTP server failed")?;
+        }
+        Command::Register { username } => {
+            let password = read_env(&auth_password_env)?;
+            client::register(&server, &username, &password).await?;
+            println!("registered {username}");
+        }
+        Command::Login { username } => {
+            let password = read_env(&auth_password_env)?;
+            let token = client::login(&server, &username, &password).await?;
+            println!("{token}");
+        }
+        Command::List => {
+            let (token, master) = client_credentials(&token, &master_password_env)?;
+            let vault = client::load_vault(&server, &token, &master).await?;
+            if vault.entries.is_empty() {
+                println!("(empty vault)");
+            } else {
+                for name in vault.entries.keys() {
+                    println!("{name}");
+                }
+            }
+        }
+        Command::Get { name } => {
+            let (token, master) = client_credentials(&token, &master_password_env)?;
+            let vault = client::load_vault(&server, &token, &master).await?;
+            let secret = vault
+                .entries
+                .get(&name)
+                .ok_or_else(|| anyhow!("entry {name:?} not found"))?;
+            println!("{secret}");
+        }
+        Command::Add {
+            name,
+            secret,
+            secret_env,
+        } => {
+            let (token, master) = client_credentials(&token, &master_password_env)?;
+            let value = match (secret, secret_env) {
+                (Some(value), _) => value,
+                (None, Some(env_name)) => read_env(&env_name)?,
+                (None, None) => {
+                    return Err(anyhow!(
+                        "provide --secret or --secret-env ENV_NAME for entry {name:?}"
+                    ))
+                }
+            };
+            let mut vault = client::load_vault(&server, &token, &master).await?;
+            vault.entries.insert(name.clone(), value);
+            let version = client::save_vault(&server, &token, &master, &vault).await?;
+            println!("saved {name:?} (vault version {version})");
+        }
+        Command::Remove { name } => {
+            let (token, master) = client_credentials(&token, &master_password_env)?;
+            let mut vault = client::load_vault(&server, &token, &master).await?;
+            if vault.entries.remove(&name).is_none() {
+                return Err(anyhow!("entry {name:?} not found"));
+            }
+            let version = client::save_vault(&server, &token, &master, &vault).await?;
+            println!("removed {name:?} (vault version {version})");
+        }
+    }
+    Ok(())
+}
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .try_init();
+}
+
+fn read_env(name: &str) -> Result<String> {
+    let value =
+        std::env::var(name).with_context(|| format!("environment variable {name} is not set"))?;
+    if value.is_empty() {
+        return Err(anyhow!("environment variable {name} is empty"));
+    }
+    Ok(value)
+}
+
+fn client_credentials(token: &Option<String>, master_env: &str) -> Result<(String, String)> {
+    let token = token
+        .clone()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| anyhow!("provide --token or set VAULTNEST_TOKEN"))?;
+    let master = read_env(master_env)?;
+    Ok((token, master))
+}
