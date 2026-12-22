@@ -59,6 +59,12 @@ enum Command {
     },
     /// Invalidate the current bearer token.
     Logout,
+    /// Change the server authentication password and revoke all sessions.
+    ChangeAuthPassword {
+        /// Environment variable holding the new server authentication password.
+        #[arg(long, default_value = "VAULTNEST_NEW_AUTH_PASSWORD")]
+        new_auth_password_env: String,
+    },
     /// Re-encrypt the vault with a new master password.
     Rekey {
         /// Environment variable holding the new master password.
@@ -117,12 +123,25 @@ async fn main() -> Result<()> {
             println!("{token}");
         }
         Command::Logout => {
-            let token = token
-                .clone()
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| anyhow!("provide --token or set VAULTNEST_TOKEN"))?;
+            let token = require_token(&token)?;
             client::logout(&server, &token).await?;
             println!("logged out");
+        }
+        Command::ChangeAuthPassword {
+            new_auth_password_env,
+        } => {
+            let token = require_token(&token)?;
+            let current_password = read_env(&auth_password_env)?;
+            let new_password = read_env(&new_auth_password_env)?;
+            if new_password == current_password {
+                return Err(anyhow!(
+                    "new auth password must differ from the current auth password"
+                ));
+            }
+            client::change_auth_password(&server, &token, &current_password, &new_password).await?;
+            println!(
+                "auth password changed; all sessions have been revoked. Log in again to get a new token"
+            );
         }
         Command::Rekey {
             new_master_password_env,
@@ -215,11 +234,15 @@ fn read_env(name: &str) -> Result<String> {
     Ok(value)
 }
 
-fn client_credentials(token: &Option<String>, master_env: &str) -> Result<(String, String)> {
-    let token = token
+fn require_token(token: &Option<String>) -> Result<String> {
+    token
         .clone()
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| anyhow!("provide --token or set VAULTNEST_TOKEN"))?;
+        .ok_or_else(|| anyhow!("provide --token or set VAULTNEST_TOKEN"))
+}
+
+fn client_credentials(token: &Option<String>, master_env: &str) -> Result<(String, String)> {
+    let token = require_token(token)?;
     let master = read_env(master_env)?;
     Ok((token, master))
 }

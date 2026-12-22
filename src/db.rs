@@ -56,6 +56,23 @@ impl std::fmt::Display for Conflict {
 
 impl std::error::Error for Conflict {}
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountError {
+    InvalidPassword,
+    InvalidNewPassword(String),
+}
+
+impl std::fmt::Display for AccountError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AccountError::InvalidPassword => write!(f, "invalid auth password"),
+            AccountError::InvalidNewPassword(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for AccountError {}
+
 #[derive(Clone)]
 pub struct ServerDb {
     conn: Arc<Mutex<Connection>>,
@@ -115,9 +132,7 @@ impl ServerDb {
         if auth_password.len() < 8 {
             return Err(anyhow!("auth password must be at least 8 characters"));
         }
-        let salt = random_bytes::<SALT_LEN>();
-        let hash = derive_key(auth_password, &salt)?;
-        let auth_hash = format!("{}${}", b64_encode(&salt), b64_encode(&hash));
+        let auth_hash = hash_auth_password(auth_password)?;
         let conn = self.lock()?;
         conn.execute(
             "INSERT INTO users(username, auth_hash, created_at) VALUES (?1, ?2, ?3)",
@@ -145,13 +160,7 @@ impl ServerDb {
         let Some((user_id, auth_hash)) = row else {
             return Err(anyhow!("invalid username or password"));
         };
-        let (salt_b64, hash_b64) = auth_hash
-            .split_once('$')
-            .ok_or_else(|| anyhow!("corrupt auth hash"))?;
-        let salt = b64_decode(salt_b64)?;
-        let expected = b64_decode(hash_b64)?;
-        let actual = derive_key(auth_password, &salt)?;
-        if !constant_time_eq(&expected, &actual) {
+        if !verify_auth_password(&auth_hash, auth_password)? {
             return Err(anyhow!("invalid username or password"));
         }
         let token_bytes = random_bytes::<32>();
@@ -183,6 +192,51 @@ impl ServerDb {
             "DELETE FROM sessions WHERE token_hash = ?1",
             params![hash_token(token)],
         )?;
+        Ok(())
+    }
+
+    /// Revoke every session belonging to `user_id`.
+    #[allow(dead_code)]
+    pub fn revoke_user_sessions(&self, user_id: i64) -> Result<()> {
+        let conn = self.lock()?;
+        revoke_sessions(&conn, user_id)
+    }
+
+    /// Replace the user's auth password hash and revoke all of their sessions.
+    pub fn change_auth_password(
+        &self,
+        user_id: i64,
+        current_auth_password: &str,
+        new_auth_password: &str,
+    ) -> Result<()> {
+        if new_auth_password.len() < 8 {
+            return Err(AccountError::InvalidNewPassword(
+                "new auth password must be at least 8 characters".into(),
+            )
+            .into());
+        }
+        if new_auth_password == current_auth_password {
+            return Err(AccountError::InvalidNewPassword(
+                "new auth password must differ from the current one".into(),
+            )
+            .into());
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let auth_hash = stored_auth_hash(&tx, user_id)?;
+        let Some(auth_hash) = auth_hash else {
+            return Err(AccountError::InvalidPassword.into());
+        };
+        if !verify_auth_password(&auth_hash, current_auth_password)? {
+            return Err(AccountError::InvalidPassword.into());
+        }
+        let new_hash = hash_auth_password(new_auth_password)?;
+        tx.execute(
+            "UPDATE users SET auth_hash = ?1 WHERE id = ?2",
+            params![new_hash, user_id],
+        )?;
+        revoke_sessions(&tx, user_id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -245,6 +299,38 @@ impl ServerDb {
         tx.commit()?;
         Ok(new_version)
     }
+}
+
+fn hash_auth_password(auth_password: &str) -> Result<String> {
+    let salt = random_bytes::<SALT_LEN>();
+    let hash = derive_key(auth_password, &salt)?;
+    Ok(format!("{}${}", b64_encode(&salt), b64_encode(&hash)))
+}
+
+fn verify_auth_password(auth_hash: &str, auth_password: &str) -> Result<bool> {
+    let (salt_b64, hash_b64) = auth_hash
+        .split_once('$')
+        .ok_or_else(|| anyhow!("corrupt auth hash"))?;
+    let salt = b64_decode(salt_b64)?;
+    let expected = b64_decode(hash_b64)?;
+    let actual = derive_key(auth_password, &salt)?;
+    Ok(constant_time_eq(&expected, &actual))
+}
+
+fn stored_auth_hash(conn: &Connection, user_id: i64) -> Result<Option<String>> {
+    let auth_hash = conn
+        .query_row(
+            "SELECT auth_hash FROM users WHERE id = ?1",
+            params![user_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(auth_hash)
+}
+
+fn revoke_sessions(conn: &Connection, user_id: i64) -> Result<()> {
+    conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+    Ok(())
 }
 
 fn hash_token(token: &str) -> String {

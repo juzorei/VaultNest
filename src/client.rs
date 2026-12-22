@@ -86,6 +86,28 @@ pub async fn logout(server: &str, token: &str) -> Result<()> {
     Ok(())
 }
 
+pub async fn change_auth_password(
+    server: &str,
+    token: &str,
+    current_auth_password: &str,
+    new_auth_password: &str,
+) -> Result<()> {
+    let response = http_client()?
+        .post(endpoint(server, "/api/change-password"))
+        .bearer_auth(token)
+        .json(&json!({
+            "current_auth_password": current_auth_password,
+            "new_auth_password": new_auth_password,
+        }))
+        .send()
+        .await
+        .context("failed to reach server")?;
+    if !response.status().is_success() {
+        return Err(error_from_response(response).await);
+    }
+    Ok(())
+}
+
 pub async fn load_vault(server: &str, token: &str, master_password: &str) -> Result<LoadedVault> {
     let response = http_client()?
         .get(endpoint(server, "/api/vault"))

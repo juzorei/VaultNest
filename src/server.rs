@@ -1,6 +1,6 @@
-use crate::db::{Conflict, ServerDb};
+use crate::db::{AccountError, Conflict, ServerDb};
 use axum::{
-    extract::State,
+    extract::{rejection::JsonRejection, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -21,6 +21,7 @@ pub fn router(db: Arc<ServerDb>) -> Router {
         .route("/api/register", post(register))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
+        .route("/api/change-password", post(change_password))
         .route("/api/vault", get(get_vault).put(put_vault))
         .with_state(AppState { db })
 }
@@ -141,6 +142,40 @@ async fn logout(
     }
     state.db.logout(token)?;
     Ok(Json(json!({ "status": "ok" })))
+}
+
+fn account_error(err: anyhow::Error) -> ApiError {
+    if let Some(account) = err.downcast_ref::<AccountError>() {
+        match account {
+            AccountError::InvalidPassword => ApiError::unauthorized(account.to_string()),
+            AccountError::InvalidNewPassword(message) => ApiError::bad_request(message.clone()),
+        }
+    } else {
+        ApiError::internal(err.to_string())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ChangePasswordRequest {
+    current_auth_password: String,
+    new_auth_password: String,
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<ChangePasswordRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let user_id = authenticate(&state, &headers)?;
+    let Json(request) = request.map_err(|err| ApiError::bad_request(err.body_text()))?;
+    match state.db.change_auth_password(
+        user_id,
+        &request.current_auth_password,
+        &request.new_auth_password,
+    ) {
+        Ok(()) => Ok(Json(json!({ "status": "ok" }))),
+        Err(err) => Err(account_error(err)),
+    }
 }
 
 async fn get_vault(
