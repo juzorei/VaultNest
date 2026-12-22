@@ -418,4 +418,81 @@ mod tests {
         db.put_vault(a, "s", "n", "alice-data", 0).unwrap();
         assert!(db.get_vault(b).unwrap().is_none());
     }
+
+    #[test]
+    fn change_password_revokes_all_sessions() {
+        let db = ServerDb::open_in_memory().unwrap();
+        let user_id = db.register("alice", "password-123").unwrap();
+        let token_one = db.login("alice", "password-123").unwrap();
+        let token_two = db.login("alice", "password-123").unwrap();
+
+        let err = db
+            .change_auth_password(user_id, "wrong-password", "new-password-456")
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<AccountError>(),
+            Some(&AccountError::InvalidPassword)
+        );
+
+        let err = db
+            .change_auth_password(user_id, "password-123", "short")
+            .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<AccountError>(),
+            Some(AccountError::InvalidNewPassword(_))
+        ));
+
+        let err = db
+            .change_auth_password(user_id, "password-123", "password-123")
+            .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<AccountError>(),
+            Some(AccountError::InvalidNewPassword(_))
+        ));
+
+        // Failed attempts leave the password and existing sessions untouched.
+        assert_eq!(db.user_for_token(&token_one).unwrap(), Some(user_id));
+
+        db.change_auth_password(user_id, "password-123", "new-password-456")
+            .unwrap();
+        assert_eq!(db.user_for_token(&token_one).unwrap(), None);
+        assert_eq!(db.user_for_token(&token_two).unwrap(), None);
+        assert!(db.login("alice", "password-123").is_err());
+        let new_token = db.login("alice", "new-password-456").unwrap();
+        assert_eq!(db.user_for_token(&new_token).unwrap(), Some(user_id));
+    }
+
+    #[test]
+    fn revoke_user_sessions_only_affects_target_user() {
+        let db = ServerDb::open_in_memory().unwrap();
+        let alice = db.register("alice", "password-123").unwrap();
+        let bob = db.register("bob", "password-456").unwrap();
+        let alice_token = db.login("alice", "password-123").unwrap();
+        let bob_token = db.login("bob", "password-456").unwrap();
+        db.revoke_user_sessions(alice).unwrap();
+        assert_eq!(db.user_for_token(&alice_token).unwrap(), None);
+        assert_eq!(db.user_for_token(&bob_token).unwrap(), Some(bob));
+    }
+
+    #[test]
+    fn delete_account_removes_vault_and_sessions() {
+        let db = ServerDb::open_in_memory().unwrap();
+        let user_id = db.register("carol", "password-123").unwrap();
+        let token = db.login("carol", "password-123").unwrap();
+        db.put_vault(user_id, "salt", "nonce", "ciphertext", 0)
+            .unwrap();
+
+        let err = db.delete_account(user_id, "wrong-password").unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<AccountError>(),
+            Some(&AccountError::InvalidPassword)
+        );
+        assert_eq!(db.user_for_token(&token).unwrap(), Some(user_id));
+        assert!(db.get_vault(user_id).unwrap().is_some());
+
+        db.delete_account(user_id, "password-123").unwrap();
+        assert_eq!(db.user_for_token(&token).unwrap(), None);
+        assert!(db.get_vault(user_id).unwrap().is_none());
+        assert!(db.login("carol", "password-123").is_err());
+    }
 }

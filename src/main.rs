@@ -254,3 +254,59 @@ fn client_credentials(token: &Option<String>, master_env: &str) -> Result<(Strin
     let master = read_env(master_env)?;
     Ok((token, master))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_change_auth_password_command() {
+        let cli = Cli::try_parse_from([
+            "vaultnest",
+            "--token",
+            "tok",
+            "--auth-password-env",
+            "CURRENT_PW",
+            "change-auth-password",
+            "--new-auth-password-env",
+            "NEW_PW",
+        ])
+        .unwrap();
+        assert_eq!(cli.token.as_deref(), Some("tok"));
+        assert_eq!(cli.auth_password_env, "CURRENT_PW");
+        match cli.command {
+            Command::ChangeAuthPassword {
+                new_auth_password_env,
+            } => assert_eq!(new_auth_password_env, "NEW_PW"),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_change_auth_password_defaults() {
+        let cli = Cli::try_parse_from(["vaultnest", "change-auth-password"]).unwrap();
+        assert_eq!(cli.auth_password_env, "VAULTNEST_AUTH_PASSWORD");
+        match cli.command {
+            Command::ChangeAuthPassword {
+                new_auth_password_env,
+            } => assert_eq!(new_auth_password_env, "VAULTNEST_NEW_AUTH_PASSWORD"),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_delete_account_command() {
+        let cli = Cli::try_parse_from([
+            "vaultnest",
+            "--server",
+            "http://example.test:9000",
+            "--token",
+            "tok",
+            "delete-account",
+        ])
+        .unwrap();
+        assert_eq!(cli.server, "http://example.test:9000");
+        assert_eq!(cli.token.as_deref(), Some("tok"));
+        assert!(matches!(cli.command, Command::DeleteAccount));
+    }
+}

@@ -389,4 +389,188 @@ mod tests {
         let (status, _) = request(app, "GET", "/api/vault", Some(&token), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
+
+    async fn login_token(app: Router, password: &str) -> String {
+        let (status, body) = request(
+            app,
+            "POST",
+            "/api/login",
+            None,
+            Some(json!({"username": "alice", "auth_password": password})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        body["token"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn change_password_validates_input_and_revokes_all_sessions() {
+        let app = app();
+        let token = register_and_login(app.clone()).await;
+        let other_token = login_token(app.clone(), "password-123").await;
+
+        let (status, _) = request(
+            app.clone(),
+            "POST",
+            "/api/change-password",
+            None,
+            Some(json!({
+                "current_auth_password": "password-123",
+                "new_auth_password": "new-password-456"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, _) = request(
+            app.clone(),
+            "POST",
+            "/api/change-password",
+            Some(&token),
+            Some(json!({
+                "current_auth_password": "wrong-password",
+                "new_auth_password": "new-password-456"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, _) = request(
+            app.clone(),
+            "POST",
+            "/api/change-password",
+            Some(&token),
+            Some(json!({
+                "current_auth_password": "password-123",
+                "new_auth_password": "short"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _) = request(
+            app.clone(),
+            "POST",
+            "/api/change-password",
+            Some(&token),
+            Some(json!({
+                "current_auth_password": "password-123",
+                "new_auth_password": "password-123"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _) = request(
+            app.clone(),
+            "POST",
+            "/api/change-password",
+            Some(&token),
+            Some(json!({ "current_auth_password": "password-123" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Failed attempts did not revoke existing sessions.
+        let (status, _) = request(app.clone(), "GET", "/api/vault", Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = request(
+            app.clone(),
+            "POST",
+            "/api/change-password",
+            Some(&token),
+            Some(json!({
+                "current_auth_password": "password-123",
+                "new_auth_password": "new-password-456"
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+
+        let (status, _) = request(app.clone(), "GET", "/api/vault", Some(&token), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = request(app.clone(), "GET", "/api/vault", Some(&other_token), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, _) = request(
+            app.clone(),
+            "POST",
+            "/api/login",
+            None,
+            Some(json!({"username": "alice", "auth_password": "password-123"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let new_token = login_token(app.clone(), "new-password-456").await;
+        let (status, _) = request(app, "GET", "/api/vault", Some(&new_token), None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn delete_account_requires_password_and_revokes_token() {
+        let app = app();
+        let token = register_and_login(app.clone()).await;
+        let (status, _) = request(
+            app.clone(),
+            "PUT",
+            "/api/vault",
+            Some(&token),
+            Some(json!({"salt": "s", "nonce": "n", "ciphertext": "c", "base_version": 0})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _) = request(
+            app.clone(),
+            "DELETE",
+            "/api/account",
+            None,
+            Some(json!({"auth_password": "password-123"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, _) = request(
+            app.clone(),
+            "DELETE",
+            "/api/account",
+            Some(&token),
+            Some(json!({"auth_password": "wrong-password"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, _) = request(app.clone(), "DELETE", "/api/account", Some(&token), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Failed attempts leave the account intact.
+        let (status, _) = request(app.clone(), "GET", "/api/vault", Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, body) = request(
+            app.clone(),
+            "DELETE",
+            "/api/account",
+            Some(&token),
+            Some(json!({"auth_password": "password-123"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "deleted");
+
+        let (status, _) = request(app.clone(), "GET", "/api/vault", Some(&token), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = request(
+            app.clone(),
+            "POST",
+            "/api/login",
+            None,
+            Some(json!({"username": "alice", "auth_password": "password-123"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
 }
