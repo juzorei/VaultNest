@@ -3,7 +3,7 @@ use axum::{
     extract::{rejection::JsonRejection, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -22,6 +22,7 @@ pub fn router(db: Arc<ServerDb>) -> Router {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/change-password", post(change_password))
+        .route("/api/account", delete(delete_account))
         .route("/api/vault", get(get_vault).put(put_vault))
         .with_state(AppState { db })
 }
@@ -174,6 +175,24 @@ async fn change_password(
         &request.new_auth_password,
     ) {
         Ok(()) => Ok(Json(json!({ "status": "ok" }))),
+        Err(err) => Err(account_error(err)),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteAccountRequest {
+    auth_password: String,
+}
+
+async fn delete_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<DeleteAccountRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let user_id = authenticate(&state, &headers)?;
+    let Json(request) = request.map_err(|err| ApiError::bad_request(err.body_text()))?;
+    match state.db.delete_account(user_id, &request.auth_password) {
+        Ok(()) => Ok(Json(json!({ "status": "deleted" }))),
         Err(err) => Err(account_error(err)),
     }
 }

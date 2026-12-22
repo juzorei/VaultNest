@@ -65,6 +65,8 @@ enum Command {
         #[arg(long, default_value = "VAULTNEST_NEW_AUTH_PASSWORD")]
         new_auth_password_env: String,
     },
+    /// Delete the account together with its vault and all sessions.
+    DeleteAccount,
     /// Re-encrypt the vault with a new master password.
     Rekey {
         /// Environment variable holding the new master password.
@@ -142,6 +144,12 @@ async fn main() -> Result<()> {
             println!(
                 "auth password changed; all sessions have been revoked. Log in again to get a new token"
             );
+        }
+        Command::DeleteAccount => {
+            let token = require_token(&token)?;
+            let password = read_env(&auth_password_env)?;
+            client::delete_account(&server, &token, &password).await?;
+            println!("account deleted; all sessions and vault data removed");
         }
         Command::Rekey {
             new_master_password_env,

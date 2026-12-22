@@ -240,6 +240,24 @@ impl ServerDb {
         Ok(())
     }
 
+    /// Permanently delete the user, their sessions and their vault.
+    pub fn delete_account(&self, user_id: i64, auth_password: &str) -> Result<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let auth_hash = stored_auth_hash(&tx, user_id)?;
+        let Some(auth_hash) = auth_hash else {
+            return Err(AccountError::InvalidPassword.into());
+        };
+        if !verify_auth_password(&auth_hash, auth_password)? {
+            return Err(AccountError::InvalidPassword.into());
+        }
+        tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+        tx.execute("DELETE FROM vaults WHERE user_id = ?1", params![user_id])?;
+        tx.execute("DELETE FROM users WHERE id = ?1", params![user_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn get_vault(&self, user_id: i64) -> Result<Option<VaultBlob>> {
         let conn = self.lock()?;
         let blob = conn

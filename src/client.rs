@@ -108,6 +108,20 @@ pub async fn change_auth_password(
     Ok(())
 }
 
+pub async fn delete_account(server: &str, token: &str, auth_password: &str) -> Result<()> {
+    let response = http_client()?
+        .delete(endpoint(server, "/api/account"))
+        .bearer_auth(token)
+        .json(&json!({ "auth_password": auth_password }))
+        .send()
+        .await
+        .context("failed to reach server")?;
+    if !response.status().is_success() {
+        return Err(error_from_response(response).await);
+    }
+    Ok(())
+}
+
 pub async fn load_vault(server: &str, token: &str, master_password: &str) -> Result<LoadedVault> {
     let response = http_client()?
         .get(endpoint(server, "/api/vault"))
