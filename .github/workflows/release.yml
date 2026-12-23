@@ -1,0 +1,132 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag matches Cargo.toml version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1 | tr -d '\r')"
+          tag="${GITHUB_REF_NAME}"
+          if [ -z "$version" ]; then
+            echo "::error::Could not read package version from Cargo.toml"
+            exit 1
+          fi
+          if [ "$tag" != "v$version" ]; then
+            echo "::error::Tag $tag does not match Cargo.toml version v$version"
+            exit 1
+          fi
+          echo "Tag $tag matches Cargo.toml version $version"
+
+  build:
+    needs: verify-version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            artifact: vaultnest-linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            artifact: vaultnest-windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package release archive (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          name="vaultnest-v${version}-${TARGET}"
+          mkdir -p "dist/${name}"
+          cp "target/${TARGET}/release/vaultnest" "dist/${name}/vaultnest"
+          cp README.md LICENSE CHANGELOG.md "dist/${name}/"
+          chmod 0755 "dist/${name}/vaultnest"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          tar -tzf "dist/${name}.tar.gz"
+
+      - name: Package release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $name = "vaultnest-v${version}-${env:TARGET}"
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item "target/${env:TARGET}/release/vaultnest.exe" "dist/$name/vaultnest.exe"
+          Copy-Item README.md, LICENSE, CHANGELOG.md "dist/$name/"
+          & "$env:SystemRoot\System32\tar.exe" -a -c -f "dist/$name.zip" -C dist $name
+          if ($LASTEXITCODE -ne 0) { throw "Failed to create dist/$name.zip" }
+          & "$env:SystemRoot\System32\tar.exe" -tf "dist/$name.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to list dist/$name.zip" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*.${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vaultnest-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          cd artifacts
+          ls -la
+          sha256sum \
+            "vaultnest-v${version}-x86_64-unknown-linux-gnu.tar.gz" \
+            "vaultnest-v${version}-x86_64-pc-windows-msvc.zip" \
+            > "vaultnest-v${version}-SHA256SUMS.txt"
+          cat "vaultnest-v${version}-SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: VaultNest ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/vaultnest-v*-x86_64-unknown-linux-gnu.tar.gz
+            artifacts/vaultnest-v*-x86_64-pc-windows-msvc.zip
+            artifacts/vaultnest-v*-SHA256SUMS.txt
