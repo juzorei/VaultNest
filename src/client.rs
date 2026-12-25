@@ -122,6 +122,21 @@ pub async fn delete_account(server: &str, token: &str, auth_password: &str) -> R
     Ok(())
 }
 
+fn vault_and_version(value: &Value) -> Result<Option<(&Value, i64)>> {
+    let vault = value
+        .get("vault")
+        .context("vault response is missing vault")?;
+    if vault.is_null() {
+        return Ok(None);
+    }
+    let version = vault
+        .get("version")
+        .and_then(Value::as_i64)
+        .filter(|v| *v > 0)
+        .context("vault response requires a positive version")?;
+    Ok(Some((vault, version)))
+}
+
 pub async fn load_vault(server: &str, token: &str, master_password: &str) -> Result<LoadedVault> {
     let response = http_client()?
         .get(endpoint(server, "/api/vault"))
@@ -133,15 +148,14 @@ pub async fn load_vault(server: &str, token: &str, master_password: &str) -> Res
         return Err(error_from_response(response).await);
     }
     let value: Value = response.json().await.context("invalid vault response")?;
-    let vault = &value["vault"];
-    if vault.is_null() {
+    let Some((vault, version)) = vault_and_version(&value)? else {
         let salt = b64_encode(&random_bytes::<SALT_LEN>());
         return Ok(LoadedVault {
             entries: BTreeMap::new(),
             salt,
             version: 0,
         });
-    }
+    };
     let salt = vault["salt"]
         .as_str()
         .ok_or_else(|| anyhow!("vault response is missing salt"))?;
@@ -151,7 +165,6 @@ pub async fn load_vault(server: &str, token: &str, master_password: &str) -> Res
     let ciphertext = vault["ciphertext"]
         .as_str()
         .ok_or_else(|| anyhow!("vault response is missing ciphertext"))?;
-    let version = vault["version"].as_i64().unwrap_or(0);
     let salt_bytes = b64_decode(salt)?;
     let key = derive_key(master_password, &salt_bytes)?;
     let plaintext = decrypt_json(&key, nonce, ciphertext)?;
@@ -208,6 +221,24 @@ pub async fn save_vault(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_null_means_empty_vault() {
+        assert!(vault_and_version(&json!({"vault":null})).unwrap().is_none());
+        for malformed in [
+            json!({}),
+            json!(null),
+            json!({"status":"ok"}),
+            json!({"vault":{}}),
+            json!({"vault":{"version":0}}),
+            json!({"vault":{"version":-1}}),
+            json!({"vault":{"version":"1"}}),
+        ] {
+            assert!(vault_and_version(&malformed).is_err(), "{malformed}");
+        }
+        let value = json!({"vault":{"version":17}});
+        assert_eq!(vault_and_version(&value).unwrap().unwrap().1, 17);
+    }
 
     #[test]
     fn payload_roundtrip() {

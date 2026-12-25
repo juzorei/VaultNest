@@ -15,6 +15,10 @@ struct AppState {
     db: Arc<ServerDb>,
 }
 
+const MAX_CIPHERTEXT: usize = 4 * 1024 * 1024;
+// Bound the full request separately from the encoded field and JSON metadata.
+const MAX_VAULT_BODY: usize = MAX_CIPHERTEXT + 1024 * 1024;
+
 pub fn router(db: Arc<ServerDb>) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -23,7 +27,12 @@ pub fn router(db: Arc<ServerDb>) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/change-password", post(change_password))
         .route("/api/account", delete(delete_account))
-        .route("/api/vault", get(get_vault).put(put_vault))
+        .route(
+            "/api/vault",
+            get(get_vault)
+                .put(put_vault)
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_VAULT_BODY)),
+        )
         .with_state(AppState { db })
 }
 
@@ -226,7 +235,7 @@ async fn put_vault(
             "salt, nonce and ciphertext must be non-empty",
         ));
     }
-    if request.ciphertext.len() > 4 * 1024 * 1024 {
+    if request.ciphertext.len() > MAX_CIPHERTEXT {
         return Err(ApiError::bad_request("vault payload is too large"));
     }
     if request.base_version < 0 {
@@ -282,7 +291,7 @@ mod tests {
         };
         let response = app.oneshot(builder.body(body).unwrap()).await.unwrap();
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), 1_000_000)
+        let bytes = axum::body::to_bytes(response.into_body(), 5 * 1024 * 1024)
             .await
             .unwrap();
         let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -309,6 +318,35 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         body["token"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn accepts_four_mib_and_preserves_version_on_rejected_uploads() {
+        let app = app();
+        let token = register_and_login(app.clone()).await;
+        let mib = 1024 * 1024;
+        let mut version = 0;
+        for (size, expected) in [
+            (2 * mib, StatusCode::OK),
+            (3 * mib, StatusCode::OK),
+            (4 * mib, StatusCode::OK),
+            (4 * mib + 1, StatusCode::BAD_REQUEST),
+            (6 * mib, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let (status, body) = request(
+                app.clone(), "PUT", "/api/vault", Some(&token),
+                Some(json!({"salt":"s", "nonce":"n", "ciphertext":"x".repeat(size), "base_version": version})),
+            ).await;
+            assert_eq!(status, expected, "ciphertext length {size}");
+            if status == StatusCode::OK {
+                version += 1;
+                assert_eq!(body["version"], version);
+            }
+        }
+        let (status, body) = request(app, "GET", "/api/vault", Some(&token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["vault"]["version"], 3);
+        assert_eq!(body["vault"]["ciphertext"].as_str().unwrap().len(), 4 * mib);
     }
 
     #[tokio::test]

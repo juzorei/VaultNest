@@ -79,6 +79,7 @@ enum Command {
     Get { name: String },
     /// Add or replace an entry.
     Add {
+        #[arg(value_parser = parse_entry_name)]
         name: String,
         #[arg(long)]
         secret: Option<String>,
@@ -179,7 +180,7 @@ async fn main() -> Result<()> {
                 println!("(empty vault)");
             } else {
                 for name in vault.entries.keys() {
-                    println!("{name}");
+                    println!("{}", display_name(name));
                 }
             }
         }
@@ -225,6 +226,29 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name != "(empty vault)"
+        && !name
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+}
+
+fn parse_entry_name(name: &str) -> Result<String, String> {
+    if !valid_name(name) {
+        return Err("use a nonblank, single-line entry name without control characters; '(empty vault)' is reserved".into());
+    }
+    Ok(name.to_owned())
+}
+
+fn display_name(name: &str) -> String {
+    if !valid_name(name) || name.starts_with('"') {
+        format!("{name:?}")
+    } else {
+        name.to_owned()
+    }
+}
+
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
@@ -258,6 +282,31 @@ fn client_credentials(token: &Option<String>, master_env: &str) -> Result<(Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn add_rejects_ambiguous_names_but_legacy_entries_remain_addressable() {
+        for name in ["", "  ", "two\nlines", "a\rb", "a\tb", "(empty vault)"] {
+            assert!(
+                Cli::try_parse_from(["vaultnest", "add", name]).is_err(),
+                "{name:?}"
+            );
+            for operation in ["get", "remove"] {
+                assert!(Cli::try_parse_from(["vaultnest", operation, name]).is_ok());
+            }
+        }
+        assert!(Cli::try_parse_from(["vaultnest", "add", "Рабочий проект"]).is_ok());
+    }
+
+    #[test]
+    fn legacy_names_do_not_create_extra_rows_or_look_empty() {
+        for name in ["", "two\nlines", "(empty vault)", "a\rb", "\"quoted\""] {
+            let rendered = display_name(name);
+            assert_eq!(rendered.lines().count(), 1);
+            assert_ne!(rendered, "(empty vault)");
+            assert_ne!(rendered, name);
+        }
+        assert_eq!(display_name("Рабочий проект"), "Рабочий проект");
+    }
 
     #[test]
     fn cli_parses_change_auth_password_command() {
