@@ -4,6 +4,14 @@ All notable changes to VaultNest are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Accept the documented 4 MiB encoded vault field, with a separate 5 MiB request limit.
+- Reject missing vault data and invalid versions instead of treating them as an empty vault.
+- Prevent ambiguous new entry names and escape legacy names in `list`.
+
 ## [1.0.0] - 2026-12-23
 
 First stable release.

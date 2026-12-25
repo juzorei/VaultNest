@@ -137,6 +137,8 @@ The client commands use `http://127.0.0.1:8080` by default. Pass `--server URL` 
 
 Server auth and master passwords are read only from environment variables (or the variables named by the `*-env` options), never as command-line values. `--secret VALUE` is the one way to pass a stored secret on the command line and exposes it to shell history and process listings; prefer `--secret-env`. Empty environment variables are rejected.
 
+Entry names for `add` must not be blank, contain control characters or line breaks, or equal `(empty vault)`. `list` quotes and escapes ambiguous legacy names and names starting with a double quote. Use the original name with `get` or `remove`.
+
 ### Environment variables
 
 | Variable | Used by | Purpose |
@@ -221,7 +223,7 @@ Status codes and validation:
 - One vault per user, with flat entry names mapped to secret strings. No folders, organizations, sharing, attachments, TOTP, WebAuthn or account recovery.
 - The CLI has no background sync, push notifications or merge. Each `add`, `remove` or `rekey` fetches and rewrites the whole vault; concurrent edits from another device result in a `409 Conflict` that must be retried manually after reloading the vault.
 - `version` is per-vault and begins at 1 on the first save; there is no version history on the server. Only the latest ciphertext blob is retained.
-- Vault uploads are capped at 4 MiB of ciphertext, and there is no separate per-entry size limit.
+- Vault uploads are capped at 4 MiB of encoded ciphertext and 5 MiB for the complete JSON request (`413` if exceeded). No separate per-entry limit applies. A client accepts an empty vault only on explicit `{"vault":null}`; a stored vault requires a positive version.
 - Server sessions never expire. Revocation is limited to `logout` for one token, `change-auth-password` for all of a user's tokens, or `delete-account`.
 - The built-in server is plain HTTP/1.1 only; TLS must be provided by a reverse proxy. There is no rate limiting, login lockout, access log or metrics endpoint.
 - The server serializes database access through a single SQLite connection and is intended for a single server process.
