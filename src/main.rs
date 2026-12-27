@@ -242,7 +242,7 @@ fn parse_entry_name(name: &str) -> Result<String, String> {
 }
 
 fn display_name(name: &str) -> String {
-    if !valid_name(name) || name.starts_with('"') {
+    if !valid_name(name) || name.starts_with('"') || name.trim() != name {
         format!("{name:?}")
     } else {
         name.to_owned()
@@ -295,6 +295,18 @@ mod tests {
             }
         }
         assert!(Cli::try_parse_from(["vaultnest", "add", "Рабочий проект"]).is_ok());
+    }
+
+    #[test]
+    fn list_distinguishes_names_with_outer_whitespace_without_renaming() {
+        for name in ["work ", " work", "Проект\u{a0}", "\u{3000}東京"] {
+            assert_eq!(parse_entry_name(name).unwrap(), name);
+            let rendered = display_name(name);
+            assert!(rendered.starts_with('"') && rendered.ends_with('"'));
+            assert_ne!(rendered, display_name(name.trim()));
+        }
+        assert_eq!(display_name("work "), "\"work \"");
+        assert_eq!(display_name("my work"), "my work");
     }
 
     #[test]

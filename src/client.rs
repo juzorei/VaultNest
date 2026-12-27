@@ -203,9 +203,21 @@ pub async fn save_vault(
         .await
         .context("failed to reach server")?;
     if response.status() == reqwest::StatusCode::CONFLICT {
-        let body = response.text().await.unwrap_or_default();
+        let version = response.json::<Value>().await.ok().and_then(|body| {
+            // The v1 API embeds the current version in its documented error string.
+            body.get("error")?
+                .as_str()?
+                .strip_prefix("vault version conflict (current version ")?
+                .strip_suffix(')')?
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v >= 0)
+        });
+        let detail = version
+            .map(|v| format!(" (current version {v})"))
+            .unwrap_or_default();
         return Err(anyhow!(
-            "vault was modified by another device: {body}. Pull the latest version and retry."
+            "vault changed{detail}; nothing was saved. Run `vaultnest list` on the same server, review the latest entries, then retry the change if still needed."
         ));
     }
     if !response.status().is_success() {
@@ -238,6 +250,49 @@ mod tests {
         }
         let value = json!({"vault":{"version":17}});
         assert_eq!(vault_and_version(&value).unwrap().unwrap().1, 17);
+    }
+
+    #[tokio::test]
+    async fn a_stale_save_reports_the_conflict_without_retrying_or_echoing_the_response() {
+        use axum::{http::StatusCode, routing::put, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let app = Router::new().route(
+            "/api/vault",
+            put(move || async move {
+                let body = match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => r#"{"error":"vault version conflict (current version 17)"}"#,
+                    1 => "",
+                    2 => "<html>unexpected body</html>",
+                    _ => {
+                        r#"{"error":"vault version conflict (current version 17) unexpected body"}"#
+                    }
+                };
+                (StatusCode::CONFLICT, body)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let vault = LoadedVault {
+            entries: BTreeMap::new(),
+            version: 3,
+            salt: new_salt(),
+        };
+        for attempt in 1..=4 {
+            let message = save_vault(&server, "fixture", "fixture", &vault)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert_eq!(calls.load(Ordering::SeqCst), attempt);
+            assert_eq!(message.contains("current version 17"), attempt == 1);
+            assert!(!message.contains("unexpected body") && !message.contains("{\"error\""));
+            assert!(message.contains("vaultnest list") && !message.contains("Pull"));
+        }
+        task.abort();
     }
 
     #[test]
