@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Keep the server response out of conflict messages, show the current version when available and explain how to review changes before retrying.
+- Quote names with leading or trailing whitespace in `list` without changing stored keys.
 - Accept the documented 4 MiB encoded vault field, with a separate 5 MiB request limit.
 - Reject missing vault data and invalid versions instead of treating them as an empty vault.
 - Prevent ambiguous new entry names and escape legacy names in `list`.

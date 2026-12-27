@@ -67,6 +67,8 @@ jobs:
           mkdir -p "dist/${name}"
           cp "target/${TARGET}/release/vaultnest" "dist/${name}/vaultnest"
           cp README.md LICENSE CHANGELOG.md "dist/${name}/"
+          mkdir -p "dist/${name}/assets"
+          cp assets/orbit.svg "dist/${name}/assets/"
           chmod 0755 "dist/${name}/vaultnest"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           tar -tzf "dist/${name}.tar.gz"
@@ -83,6 +85,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
           Copy-Item "target/${env:TARGET}/release/vaultnest.exe" "dist/$name/vaultnest.exe"
           Copy-Item README.md, LICENSE, CHANGELOG.md "dist/$name/"
+          New-Item -ItemType Directory -Force -Path "dist/$name/assets" | Out-Null
+          Copy-Item assets/orbit.svg "dist/$name/assets"
           & "$env:SystemRoot\System32\tar.exe" -a -c -f "dist/$name.zip" -C dist $name
           if ($LASTEXITCODE -ne 0) { throw "Failed to create dist/$name.zip" }
           & "$env:SystemRoot\System32\tar.exe" -tf "dist/$name.zip"

@@ -1,4 +1,4 @@
-# VaultNest
+# <img src="assets/orbit.svg" width="34" height="34" alt="" align="absmiddle"> VaultNest
 
 [![CI](https://github.com/juzorei/VaultNest/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/juzorei/VaultNest/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/juzorei/VaultNest?display_name=tag)](https://github.com/juzorei/VaultNest/releases)
@@ -137,7 +137,7 @@ The client commands use `http://127.0.0.1:8080` by default. Pass `--server URL` 
 
 Server auth and master passwords are read only from environment variables (or the variables named by the `*-env` options), never as command-line values. `--secret VALUE` is the one way to pass a stored secret on the command line and exposes it to shell history and process listings; prefer `--secret-env`. Empty environment variables are rejected.
 
-Entry names for `add` must not be blank, contain control characters or line breaks, or equal `(empty vault)`. `list` quotes and escapes ambiguous legacy names and names starting with a double quote. Use the original name with `get` or `remove`.
+Entry names for `add` must not be blank, contain control characters or line breaks, or equal `(empty vault)`. `list` quotes and escapes ambiguous legacy names, names with leading or trailing whitespace, and names starting with a double quote. Use the original name with `get` or `remove`.
 
 ### Environment variables
 
@@ -180,7 +180,7 @@ The server does not receive the master password, derived vault keys, plaintext e
 
 ### Vault updates and rekeying
 
-- `PUT /api/vault` carries `base_version`. The server accepts the write only when `base_version` equals the current version (`0` when no vault exists), then increments the version and returns it. A stale `base_version` receives `409 Conflict`; clients must fetch the latest vault and retry.
+- `PUT /api/vault` carries `base_version`. The server accepts the write only when `base_version` equals the current version (`0` when no vault exists), then increments the version and returns it. A stale `base_version` receives `409 Conflict`. The CLI reports the current version when available and does not retry. Run `vaultnest list` against the same server, review the latest entries, and repeat the change only if it still applies.
 - Normal saves (`add`, `remove`) reuse the stored salt and generate a fresh nonce.
 - `rekey` downloads and decrypts the vault with the current master password, generates a fresh 16-byte salt, re-encrypts the entries with a key derived from the new master password, and writes the blob using the version fetched for the update. On success the old master password no longer decrypts the vault; on a version conflict nothing is changed. The command does not modify the environment, so update `VAULTNEST_MASTER_PASSWORD` (or the configured variable) to the new master password afterwards.
 

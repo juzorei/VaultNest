@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 120 120" width="120" height="120" role="img" aria-label="juzorei">
+  <title>juzorei · Orbit</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      rect { fill: #101722; }
+      .ink { fill: #ECF6FF; }
+      .accent { fill: #52B1FF; }
+    }
+  </style>
+  <rect x="-10" y="-10" width="120" height="120" rx="24" fill="#ECF4FF"/>
+  <g class="ink" fill="#101D30">
+    <path fill-rule="evenodd" d="M12 37H52L23 68H72C62 87 47 98 27 98C11 98 0 88 0 75Q0 66 6 64C7 72 13 71 17 61L21 51H2Q4 41 12 37Z"/>
+    <circle cx="16" cy="17" r="10.25"/>
+  </g>
+  <g class="accent" fill="#1463D7">
+    <path fill-rule="evenodd" d="M29 29Q36 15 47 9H56L53 20C63 7 72 2 82 3C94 4 102 15 97 29C89 22 81 26 76 39L68 60H42L71 29Z"/>
+    <circle cx="84" cy="83" r="10.25"/>
+  </g>
+</svg>
